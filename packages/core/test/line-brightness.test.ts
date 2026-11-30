@@ -360,6 +360,22 @@ describe("LineBrightness", () => {
 			expect(parent.querySelector(`.${styles.lyricMainLineDim}`)).toBeNull();
 		});
 
+		it("reports a pending release until the copy outside the window is removed", () => {
+			const { main } = createFixture();
+			const brightness = new LineBrightness(main);
+
+			brightness.rebuild();
+			expect(brightness.isReleasePending).toBe(false);
+
+			brightness.markHighlightExited();
+			brightness.setInWindow(false);
+			expect(brightness.isReleasePending).toBe(true);
+
+			vi.advanceTimersByTime(500);
+			brightness.sync();
+			expect(brightness.isReleasePending).toBe(false);
+		});
+
 		it("cleans up DOM when dispose is called", () => {
 			const { main, parent } = createFixture();
 			const brightness = new LineBrightness(main);

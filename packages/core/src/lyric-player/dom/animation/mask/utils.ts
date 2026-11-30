@@ -3,6 +3,7 @@ const dark = "rgb(0 0 0 / var(--dark-mask-alpha, 1))";
 
 export function generateFadeGradient(
 	width: number,
+	rtl = false,
 ): readonly [gradient: string, totalAspect: number] {
 	const totalAspect = 2 + width;
 	const halfFadePercent = (width / totalAspect) * 50;
@@ -10,7 +11,7 @@ export function generateFadeGradient(
 	const rightPercent = 50 + halfFadePercent;
 
 	return [
-		`linear-gradient(to right, ${bright} ${leftPercent}%, ${dark} ${rightPercent}%)`,
+		`linear-gradient(to ${rtl ? "left" : "right"}, ${bright} ${leftPercent}%, ${dark} ${rightPercent}%)`,
 		totalAspect,
 	] as const;
 }

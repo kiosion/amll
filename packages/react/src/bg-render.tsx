@@ -33,6 +33,11 @@ export interface BackgroundRenderProps {
 	 */
 	albumIsVideo?: boolean;
 	/**
+	 * A later frame of the artwork `album` shows, such as a visualizer frame.
+	 * Replaces the gradient's colours and keeps its shape.
+	 */
+	albumFrame?: string | HTMLImageElement | HTMLVideoElement;
+	/**
 	 * 设置当前背景动画帧率，如果为 `undefined` 则默认为 `30`
 	 */
 	fps?: number;
@@ -65,6 +70,21 @@ export interface BackgroundRenderProps {
 	 */
 	renderScale?: number;
 	/**
+	 * Subdivisions per control-point cell of the gradient mesh, rounded and at
+	 * least 2. Defaults to `50`. Only `MeshGradientRenderer` reads it.
+	 */
+	subdivision?: number;
+	/**
+	 * Quantises the output to six levels per channel through an 8x8 Bayer
+	 * matrix. Defaults to `false`. Only `MeshGradientRenderer` reads it.
+	 */
+	dither?: boolean;
+	/**
+	 * The edge of one dither matrix cell, in canvas pixels. Defaults to `2`. Only
+	 * `MeshGradientRenderer` reads it.
+	 */
+	ditherCell?: number;
+	/**
 	 * 是否启用静态模式，即图片在更换后就会保持静止状态并禁用更新，以节省性能
 	 * 默认为 `false`
 	 */
@@ -82,6 +102,10 @@ export interface BackgroundRenderProps {
 	 * 渲染器创建或回调变化后调用，可用于下发特定渲染器才支持的选项。
 	 */
 	configureRenderer?: (renderer: BaseRenderer) => void;
+	/**
+	 * Called after the renderer is created, configured and attached.
+	 */
+	onReady?: () => void;
 }
 
 /**
@@ -112,6 +136,7 @@ export const BackgroundRender: ForwardRefExoticComponent<
 		{
 			album,
 			albumIsVideo,
+			albumFrame,
 			fps,
 			playing,
 			flowSpeed,
@@ -121,6 +146,10 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			hasLyric,
 			renderer,
 			configureRenderer,
+			subdivision,
+			dither,
+			ditherCell,
+			onReady,
 			style,
 			...props
 		},
@@ -130,9 +159,12 @@ export const BackgroundRender: ForwardRefExoticComponent<
 		const wrapperRef = useRef<HTMLDivElement>(null);
 		const configureRendererRef = useRef(configureRenderer);
 		configureRendererRef.current = configureRenderer;
+		const onReadyRef = useRef(onReady);
+		onReadyRef.current = onReady;
 		const rendererPropsRef = useRef({
 			album,
 			albumIsVideo,
+			albumFrame,
 			fps,
 			playing,
 			flowSpeed,
@@ -140,10 +172,14 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			staticMode,
 			lowFreqVolume,
 			hasLyric,
+			subdivision,
+			dither,
+			ditherCell,
 		});
 		rendererPropsRef.current = {
 			album,
 			albumIsVideo,
+			albumFrame,
 			fps,
 			playing,
 			flowSpeed,
@@ -151,6 +187,9 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			staticMode,
 			lowFreqVolume,
 			hasLyric,
+			subdivision,
+			dither,
+			ditherCell,
 		};
 		const curRenderer = renderer ?? MeshGradientRenderer;
 
@@ -162,6 +201,12 @@ export const BackgroundRender: ForwardRefExoticComponent<
 		useEffect(() => {
 			if (album) coreBGRenderRef.current?.setAlbum(album, albumIsVideo);
 		}, [album, albumIsVideo]);
+
+		useEffect(() => {
+			if (albumFrame) {
+				coreBGRenderRef.current?.setAlbum(albumFrame, false, true);
+			}
+		}, [albumFrame]);
 
 		useEffect(() => {
 			if (fps !== undefined) coreBGRenderRef.current?.setFPS(fps);
@@ -200,6 +245,22 @@ export const BackgroundRender: ForwardRefExoticComponent<
 		}, [lowFreqVolume]);
 
 		useEffect(() => {
+			if (subdivision !== undefined) {
+				coreBGRenderRef.current?.setSubdivision(subdivision);
+			}
+		}, [subdivision]);
+
+		useEffect(() => {
+			if (dither !== undefined) coreBGRenderRef.current?.setDither(dither);
+		}, [dither]);
+
+		useEffect(() => {
+			if (ditherCell !== undefined) {
+				coreBGRenderRef.current?.setDitherCell(ditherCell);
+			}
+		}, [ditherCell]);
+
+		useEffect(() => {
 			if (hasLyric !== undefined) {
 				coreBGRenderRef.current?.setHasLyric(hasLyric);
 			}
@@ -214,6 +275,9 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			if (current.album) {
 				backgroundRender.setAlbum(current.album, current.albumIsVideo);
 			}
+			if (current.albumFrame) {
+				backgroundRender.setAlbum(current.albumFrame, false, true);
+			}
 			if (current.fps !== undefined) backgroundRender.setFPS(current.fps);
 			if (current.flowSpeed !== undefined) {
 				backgroundRender.setFlowSpeed(current.flowSpeed);
@@ -224,6 +288,15 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			}
 			if (current.lowFreqVolume !== undefined) {
 				backgroundRender.setLowFreqVolume(current.lowFreqVolume);
+			}
+			if (current.subdivision !== undefined) {
+				backgroundRender.setSubdivision(current.subdivision);
+			}
+			if (current.dither !== undefined) {
+				backgroundRender.setDither(current.dither);
+			}
+			if (current.ditherCell !== undefined) {
+				backgroundRender.setDitherCell(current.ditherCell);
 			}
 			if (current.hasLyric !== undefined) {
 				backgroundRender.setHasLyric(current.hasLyric);
@@ -238,6 +311,7 @@ export const BackgroundRender: ForwardRefExoticComponent<
 			element.style.minWidth = "0";
 			element.style.overflow = "hidden";
 			wrapperRef.current?.appendChild(element);
+			onReadyRef.current?.();
 
 			return () => {
 				backgroundRender.dispose();

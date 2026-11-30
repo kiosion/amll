@@ -615,26 +615,30 @@ export class TimelineController {
 
 		// 已扫描过的歌词行中最晚的结束时间
 		let maxEnd = MediaTime.ZERO;
+		let anchorLineIndex = -1;
 
 		// 歌词行只保证按 `startTime` 升序，前一行的 `endTime` 并不等于此前
 		// 所有行的最晚结束时间 (例如多行高亮的情况)
 		//
 		// 所以这里按前缀最大结束时间做一次区间并集扫描，保证产出的区间与
 		// 任何歌词行都不重叠
-		for (let i = -1; i < bounds.length - 1; i++) {
-			if (i >= 0) {
-				maxEnd = MediaTime.max(maxEnd, bounds[i].endTime);
-			}
+		for (let i = 0; i < bounds.length; i++) {
+			const bound = bounds[i];
+			// Zero-length lines are section headings; a gap spans them and never anchors on one.
+			if (bound.endTime <= bound.startTime) continue;
 
-			const gapEnd = MediaTime.max(maxEnd, bounds[i + 1].startTime);
+			const gapEnd = MediaTime.max(maxEnd, bound.startTime);
 
 			if (MediaTime.since(gapEnd, maxEnd) >= MIN_INTERLUDE_GAP) {
 				interludes.push({
 					startTime: maxEnd,
 					endTime: gapEnd,
-					anchorLineIndex: i,
+					anchorLineIndex,
 				});
 			}
+
+			maxEnd = MediaTime.max(maxEnd, bound.endTime);
+			anchorLineIndex = i;
 		}
 
 		return interludes;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LyricLine, LyricWord } from "#interfaces";
+import { MaskObsceneWordsMode } from "#lyric/base/consts.ts";
 import { LyricDataManager } from "#lyric/base/lyric-data-manager.ts";
 import { assertValidLyricTimestamps } from "#utils/validate-lyric.ts";
 
@@ -183,5 +184,35 @@ describe("LyricDataManager lyric timestamp validation", () => {
 			new TypeError("Invalid lyric timestamp at lines[0].startTime: NaN"),
 		);
 		expect(manager.getRawLines()).toEqual(originalLines);
+	});
+});
+
+describe("LyricDataManager obscene word masking", () => {
+	it("fully masks only letters and digits, keeping punctuation", () => {
+		const manager = new LyricDataManager();
+		manager.setOriginalLines([
+			createLine({ words: [createWord({ word: "dámn-2!", obscene: true })] }),
+		]);
+		manager.setConfig({
+			maskMode: MaskObsceneWordsMode.FullMask,
+			maskChar: "#",
+		});
+
+		expect(manager.getProcessedLines()[0].words[0].word).toBe("####-#!");
+	});
+
+	it("fully masks combining marks", () => {
+		const manager = new LyricDataManager();
+		manager.setOriginalLines([
+			createLine({
+				words: [createWord({ word: "café कि", obscene: true })],
+			}),
+		]);
+		manager.setConfig({
+			maskMode: MaskObsceneWordsMode.FullMask,
+			maskChar: "#",
+		});
+
+		expect(manager.getProcessedLines()[0].words[0].word).toBe("##### ##");
 	});
 });

@@ -142,7 +142,7 @@ export class LyricDataManager {
 		// 1. 掩码后的字形会发生变化，如果在渲染时才进行掩码，可能会导致视觉宽度和实际渲染宽度错位
 		// 2. 如果这个音节被掩码了，那么它就不应该应用掩码前字形的效果，例如 DOM 实现中的强调效果
 		if (this.maskMode === MaskObsceneWordsMode.FullMask) {
-			word.word = text.replace(/\S/g, maskChar);
+			word.word = text.replace(/[\p{L}\p{M}\p{N}]/gu, maskChar);
 		} else if (this.maskMode === MaskObsceneWordsMode.PartialMask) {
 			const trimmed = text.trim();
 			if (trimmed.length <= 2) {

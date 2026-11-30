@@ -86,6 +86,14 @@ export class LineBrightness implements Disposable {
 	}
 
 	/**
+	 * Whether the line holds a copy outside the active window, which a later
+	 * {@link sync} releases once the exit fade has finished.
+	 */
+	public get isReleasePending(): boolean {
+		return this.isReady && !this.inWindow;
+	}
+
+	/**
 	 * 设置当前行是否处于亮度活跃窗口内。
 	 *
 	 * 若当前已脱离活跃窗口，且退出高亮的淡出过渡已完成，则会立即回收副本以节省资源。

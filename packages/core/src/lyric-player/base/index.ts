@@ -200,8 +200,22 @@ export abstract class LyricPlayerBase
 		stiffness: 50,
 	};
 	private lyricGroupIndexMap = new WeakMap<LyricLineGroupBase, number>();
+	/**
+	 * Called on each change that needs a new frame. An idle frame loop sets it to resume.
+	 * @internal
+	 */
+	_onUpdateNeeded?: () => void;
+	/**
+	 * Returns whether the player needs another frame. Players that cannot tell
+	 * request every frame.
+	 * @internal
+	 */
+	_needsAnimationFrame(): boolean {
+		return true;
+	}
 	private onPageShow = () => {
 		this.isPageVisible = true;
+		this._onUpdateNeeded?.();
 		this.setCurrentTime(this.getCurrentTime(), true);
 	};
 	private onPageHide = () => {
@@ -279,6 +293,7 @@ export abstract class LyricPlayerBase
 		}
 		if (shouldRebuildPlayerStyle) {
 			this.onResize();
+			this._onUpdateNeeded?.();
 		}
 	}) as ResizeObserverCallback);
 	protected wordFadeWidth = 0.5;
@@ -572,6 +587,7 @@ export abstract class LyricPlayerBase
 	 */
 	setOverscanPx(px: number): void {
 		this.layoutConfig.overscanPx = clampPositive(px | 0);
+		this._onUpdateNeeded?.();
 	}
 	/** 获取当前 overscan 像素距离 */
 	getOverscanPx(): number {
@@ -644,6 +660,9 @@ export abstract class LyricPlayerBase
 		if (!Number.isFinite(time)) return;
 
 		const mediaTime = MediaTime.round(MediaTime.fromMillis(time));
+		if (isSeek || MediaTime.asMillis(mediaTime) !== this.getCurrentTime()) {
+			this._onUpdateNeeded?.();
+		}
 
 		// 探测器必须消费每一次进度推送才能维持内部状态正确，即使本次已经被调用方标记为跳转
 		const isDetectedSeek = this.enableAutoSeekDetection
@@ -855,6 +874,7 @@ export abstract class LyricPlayerBase
 	 * @param reason 触发排版布局更新的原因场景
 	 */
 	calcLayout(reason: LayoutReason): void {
+		this._onUpdateNeeded?.();
 		const strategy = LayoutReasonStrategyMap[reason];
 
 		const snapshot = this.timelineController.getSnapshot();
@@ -924,8 +944,10 @@ export abstract class LyricPlayerBase
 
 		// 检查是否需要显示间奏点
 		if (result.hasInterlude && canDisplayInterlude && interlude) {
-			const nextLineIndex = interlude.anchorLineIndex + 1;
-			const nextGroup = this.currentLyricGroups[nextLineIndex];
+			const nextGroup = this.currentLyricGroups.find(
+				(group, index) =>
+					index > interlude.anchorLineIndex && group.endTime > group.startTime,
+			);
 			const isNextDuet = nextGroup?.mainLine.getLine().isDuet ?? false;
 
 			// 如果下一行是对唱，让间奏点右对齐
@@ -1023,7 +1045,10 @@ export abstract class LyricPlayerBase
 	private resolveIsActive(index: number, snapshot: TimelineSnapshot): boolean {
 		return (
 			snapshot.highlightedGroups.has(index) ||
-			(index >= snapshot.scrollToIndex && index < this.visualFrame.latestIndex)
+			(index >= snapshot.scrollToIndex &&
+				index < this.visualFrame.latestIndex &&
+				this.currentLyricGroups[index].endTime >
+					this.currentLyricGroups[index].startTime)
 		);
 	}
 
@@ -1099,6 +1124,7 @@ export abstract class LyricPlayerBase
 	 * @param params 需要设置的弹簧属性，提供的属性将会覆盖原来的属性，未提供的属性将会保持原样
 	 */
 	setLinePosYSpringParams(params: Partial<SpringParams> = {}): void {
+		this._onUpdateNeeded?.();
 		this.posYSpringParams = {
 			...this.posYSpringParams,
 			...params,
@@ -1116,6 +1142,7 @@ export abstract class LyricPlayerBase
 	 * @param params 需要设置的弹簧属性，提供的属性将会覆盖原来的属性，未提供的属性将会保持原样
 	 */
 	setLineScaleSpringParams(params: Partial<SpringParams> = {}): void {
+		this._onUpdateNeeded?.();
 		this.scaleSpringParams = {
 			...this.scaleSpringParams,
 			...params,

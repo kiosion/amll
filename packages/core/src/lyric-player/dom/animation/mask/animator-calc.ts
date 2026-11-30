@@ -1,3 +1,4 @@
+import { isRTL } from "#utils/is-rtl.ts";
 import type { LineMaskAnimator, MaskContext, MaskTargetWord } from "./types.ts";
 import { generateFadeGradient } from "./utils.ts";
 
@@ -27,8 +28,10 @@ export class CalcMaskAnimator implements LineMaskAnimator {
 
 			const totalWordWidth = textWidth + paddingLeft * 2;
 			const fadeWidth = height * this.context.wordFadeWidth;
+			const rtl = isRTL(word.word);
 			const [maskImage, totalAspect] = generateFadeGradient(
 				fadeWidth / totalWordWidth,
+				rtl,
 			);
 			const totalAspectStr = `${totalAspect * 100}% 100%`;
 
@@ -37,7 +40,9 @@ export class CalcMaskAnimator implements LineMaskAnimator {
 			const startPos = paddingLeft - totalWordWidth - fadeWidth / 2;
 			const minOffset = -totalWordWidth - fadeWidth;
 
-			const maskPos = `clamp(${minOffset}px, ${startPos}px + (var(--amll-player-time) - ${startTime}) * ${speed}px, 0px) 0px`;
+			const maskPos = rtl
+				? `clamp(${minOffset}px, ${minOffset - startPos}px - (var(--amll-player-time) - ${startTime}) * ${speed}px, 0px) 0px`
+				: `clamp(${minOffset}px, ${startPos}px + (var(--amll-player-time) - ${startTime}) * ${speed}px, 0px) 0px`;
 
 			Object.assign(wordEl.style, {
 				maskImage,

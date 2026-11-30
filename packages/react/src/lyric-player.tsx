@@ -259,22 +259,34 @@ export const LyricPlayer: ForwardRefExoticComponent<
 		]);
 
 		useEffect(() => {
-			if (!disabled) {
-				let canceled = false;
-				let lastTime = -1;
-				const onFrame = (time: number) => {
-					if (canceled) return;
-					if (lastTime === -1) {
-						lastTime = time;
-					}
-					corePlayer?.update(time - lastTime);
-					lastTime = time;
-					requestAnimationFrame(onFrame);
+			if (!disabled && corePlayer) {
+				let frame = 0;
+				let lastTime: number | undefined;
+				const wake = () => {
+					corePlayer._onUpdateNeeded = undefined;
+					frame = requestAnimationFrame(onFrame);
 				};
-				corePlayer?.calcLayout(LayoutReason.ConfigChange);
-				requestAnimationFrame(onFrame);
+				const onFrame = (time: number) => {
+					try {
+						corePlayer.update(time - (lastTime ?? time));
+					} catch (error) {
+						reportError(error);
+					}
+					if (corePlayer._needsAnimationFrame()) {
+						lastTime = time;
+						frame = requestAnimationFrame(onFrame);
+					} else {
+						lastTime = undefined;
+						corePlayer._onUpdateNeeded = wake;
+					}
+				};
+				corePlayer.calcLayout(LayoutReason.ConfigChange);
+				frame = requestAnimationFrame(onFrame);
 				return () => {
-					canceled = true;
+					cancelAnimationFrame(frame);
+					if (corePlayer._onUpdateNeeded === wake) {
+						corePlayer._onUpdateNeeded = undefined;
+					}
 				};
 			}
 			return;

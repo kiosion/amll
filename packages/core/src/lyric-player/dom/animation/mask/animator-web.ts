@@ -1,3 +1,5 @@
+import { clamp, clamp01 } from "#utils/clamp.ts";
+import { isRTL } from "#utils/is-rtl.ts";
 import type { LineMaskAnimator, MaskContext, MaskTargetWord } from "./types.ts";
 import { generateFadeGradient } from "./utils.ts";
 
@@ -8,11 +10,122 @@ interface KeyframeTimelineCursor {
 	lastTime: number;
 	lastTimeStamp: number;
 	frames: Keyframe[];
+	/** The unclamped mask position of each frame, which the sweep is averaged over. */
+	positions: number[];
 }
 
 interface KeyframeConfig {
 	readonly minOffset: number;
 	readonly fadeWidth: number;
+	readonly maskAt: (position: number) => string;
+}
+
+interface Sweep {
+	readonly frames: Keyframe[];
+	readonly delay: number;
+	readonly duration: number;
+}
+
+// A band wider than its word fades the whole glyph at once, and is narrowed to
+// the word's width. The floor keeps it near the line's own softness.
+const MIN_FADE_RATIO = 0.7;
+
+const SWEEP_WINDOW_MS = 100;
+const SWEEP_TAPS = 8;
+const SWEEP_STEP_MS = 1000 / 60;
+
+function narrowedFadeWidth(fadeWidth: number, wordWidth: number): number {
+	if (!(wordWidth > 0)) return fadeWidth;
+	return clamp(wordWidth, fadeWidth * MIN_FADE_RATIO, fadeWidth);
+}
+
+function trackAt(times: number[], positions: number[], ms: number): number {
+	if (times.length === 0 || ms <= times[0]) return positions[0] ?? 0;
+	for (let i = 1; i < times.length; i++) {
+		if (ms >= times[i]) continue;
+		const span = times[i] - times[i - 1];
+		if (span <= 0) return positions[i];
+		return (
+			positions[i - 1] +
+			((positions[i] - positions[i - 1]) * (ms - times[i - 1])) / span
+		);
+	}
+	return positions[positions.length - 1];
+}
+
+/**
+ * Resamples the keyframes from a moving average of the raw track, which stops
+ * at every gap between words. Runs of frames with the same mask collapse to their
+ * first and last.
+ */
+function smoothSweep(
+	frames: Keyframe[],
+	positions: number[],
+	totalDuration: number,
+	maskAt: (position: number) => string,
+): Keyframe[] {
+	if (frames.length < 2 || !(totalDuration > 0)) return frames;
+	const times = frames.map((frame) => Number(frame.offset) * totalDuration);
+	const averaged = (ms: number) => {
+		let sum = 0;
+		for (let i = 0; i < SWEEP_TAPS; i++) {
+			sum += trackAt(
+				times,
+				positions,
+				ms - SWEEP_WINDOW_MS / 2 + (SWEEP_WINDOW_MS * (i + 0.5)) / SWEEP_TAPS,
+			);
+		}
+		return sum / SWEEP_TAPS;
+	};
+
+	const out: Keyframe[] = [];
+	let held: Keyframe | null = null;
+	const pushSampledKeyframe = (ms: number) => {
+		const frame: Keyframe = {
+			offset: clamp01(ms / totalDuration),
+			maskPosition: maskAt(averaged(ms)),
+		};
+		const last = out[out.length - 1];
+		if (last && frame.maskPosition === last.maskPosition) {
+			held = frame;
+			return;
+		}
+		if (held) out.push(held);
+		held = null;
+		out.push(frame);
+	};
+	for (let ms = 0; ms < totalDuration; ms += SWEEP_STEP_MS)
+		pushSampledKeyframe(ms);
+	pushSampledKeyframe(totalDuration);
+	if (held) out.push(held);
+	return out.length > 1 ? out : frames;
+}
+
+/** Cuts the sweep to the span in which the mask moves; delay and fill hold its ends. */
+function trimSweep(frames: Keyframe[], totalDuration: number): Sweep {
+	const last = frames.length - 1;
+	let from = 0;
+	while (
+		from < last &&
+		frames[from + 1].maskPosition === frames[0].maskPosition
+	)
+		from++;
+	let to = last;
+	while (to > from && frames[to - 1].maskPosition === frames[last].maskPosition)
+		to--;
+	const start = Number(frames[from]?.offset ?? 0);
+	const span = Number(frames[to]?.offset ?? 0) - start;
+	if (!(totalDuration > 0) || !(span > 0)) {
+		return { frames, delay: 0, duration: Math.max(totalDuration, 1) };
+	}
+	return {
+		frames: frames.slice(from, to + 1).map((frame) => ({
+			...frame,
+			offset: clamp01((Number(frame.offset) - start) / span),
+		})),
+		delay: start * totalDuration,
+		duration: span * totalDuration,
+	};
 }
 
 /**
@@ -69,19 +182,38 @@ export class WebMaskAnimator implements LineMaskAnimator {
 	}
 
 	private buildAnimations(): void {
+		let widthBefore = 0;
 		for (const [i, word] of this.words.entries()) {
 			const wordEl = word.mainElement;
-			if (!wordEl) continue;
+			if (!wordEl) {
+				widthBefore += word.width;
+				continue;
+			}
 
-			const fadeWidth = word.height * this.context.wordFadeWidth;
+			const fadeWidth = narrowedFadeWidth(
+				word.height * this.context.wordFadeWidth,
+				word.width,
+			);
+			const rtl = isRTL(word.word);
 
-			this.updateWordMaskStyles(wordEl, word, fadeWidth);
+			this.updateWordMaskStyles(wordEl, word, fadeWidth, rtl);
 
-			const frames = this.generateWordKeyframes(word, i, fadeWidth);
+			const { frames, positions, maskAt } = this.generateWordKeyframes(
+				word,
+				widthBefore,
+				fadeWidth,
+				rtl,
+			);
+			const sweep = trimSweep(
+				smoothSweep(frames, positions, this.totalFadeDuration, maskAt),
+				this.totalFadeDuration,
+			);
+			widthBefore += word.width;
 
 			try {
-				const ani = wordEl.animate(frames, {
-					duration: Math.max(this.totalFadeDuration, 1),
+				const ani = wordEl.animate(sweep.frames, {
+					delay: sweep.delay,
+					duration: sweep.duration,
 					id: `fade-word-${word.word}-${i}`,
 					fill: "both",
 				});
@@ -90,7 +222,7 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			} catch (err) {
 				console.warn(
 					"应用渐变动画发生错误",
-					frames,
+					sweep.frames,
 					this.totalFadeDuration,
 					err,
 				);
@@ -105,9 +237,11 @@ export class WebMaskAnimator implements LineMaskAnimator {
 		wordEl: HTMLElement,
 		word: MaskTargetWord,
 		fadeWidth: number,
+		rtl: boolean,
 	): void {
 		const [maskImage, totalAspect] = generateFadeGradient(
 			fadeWidth / (word.width + word.padding * 2),
+			rtl,
 		);
 
 		Object.assign(wordEl.style, {
@@ -122,19 +256,23 @@ export class WebMaskAnimator implements LineMaskAnimator {
 	 */
 	private generateWordKeyframes(
 		targetWord: MaskTargetWord,
-		targetIndex: number,
+		widthBefore: number,
 		fadeWidth: number,
-	): Keyframe[] {
+		rtl: boolean,
+	): Pick<KeyframeTimelineCursor, "frames" | "positions"> &
+		Pick<KeyframeConfig, "maskAt"> {
 		// 计算目标单词的前置累加宽度与有效位移边界
-		const widthBeforeSelf =
-			this.words.slice(0, targetIndex).reduce((a, b) => a + b.width, 0) +
-			(this.words[0] ? fadeWidth : 0);
+		const widthBeforeSelf = widthBefore + (this.words[0] ? fadeWidth : 0);
 
 		const minOffset = -(targetWord.width + targetWord.padding * 2 + fadeWidth);
 		const initialPos =
 			-widthBeforeSelf - targetWord.width - targetWord.padding - fadeWidth;
 
-		const config: KeyframeConfig = { minOffset, fadeWidth };
+		const maskAt = (position: number) => {
+			const clamped = clamp(position, minOffset, 0);
+			return `${rtl ? minOffset - clamped : clamped}px 0`;
+		};
+		const config: KeyframeConfig = { minOffset, fadeWidth, maskAt };
 		const cursor: KeyframeTimelineCursor = {
 			curPos: initialPos,
 			lastPos: initialPos,
@@ -142,10 +280,11 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			lastTime: 0,
 			lastTimeStamp: 0,
 			frames: [],
+			positions: [],
 		};
 
 		// 压入起始帧
-		this.pushClampedKeyframe(cursor, config.minOffset);
+		this.pushClampedKeyframe(cursor, config);
 
 		// 遍历整行所有音节推进时间线
 		for (const [j, otherWord] of this.words.entries()) {
@@ -168,7 +307,7 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			}
 		}
 
-		return cursor.frames;
+		return { frames: cursor.frames, positions: cursor.positions, maskAt };
 	}
 
 	private advancePauseTimeline(
@@ -288,13 +427,13 @@ export class WebMaskAnimator implements LineMaskAnimator {
 		cursor.curPos += movePx;
 
 		if (duration > 0) {
-			this.pushClampedKeyframe(cursor, config.minOffset);
+			this.pushClampedKeyframe(cursor, config);
 		}
 	}
 
 	private pushClampedKeyframe(
 		cursor: KeyframeTimelineCursor,
-		minOffset: number,
+		{ minOffset, maskAt }: KeyframeConfig,
 	): void {
 		const moveOffset = cursor.curPos - cursor.lastPos;
 		const time = Math.min(1, Math.max(0, cursor.timeOffset));
@@ -306,8 +445,9 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			const staticTime = Math.abs(cursor.lastPos - minOffset) * msPerPixel;
 			cursor.frames.push({
 				offset: cursor.lastTime + staticTime,
-				maskPosition: `${Math.min(Math.max(cursor.lastPos, minOffset), 0)}px 0`,
+				maskPosition: maskAt(cursor.lastPos),
 			});
+			cursor.positions.push(minOffset);
 		}
 
 		// 穿越右侧越界边界时，插值一个折点
@@ -315,14 +455,16 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			const staticTime = Math.abs(cursor.lastPos) * msPerPixel;
 			cursor.frames.push({
 				offset: cursor.lastTime + staticTime,
-				maskPosition: `${Math.min(Math.max(cursor.curPos, minOffset), 0)}px 0`,
+				maskPosition: maskAt(cursor.curPos),
 			});
+			cursor.positions.push(0);
 		}
 
 		cursor.frames.push({
 			offset: time,
-			maskPosition: `${Math.min(Math.max(cursor.curPos, minOffset), 0)}px 0`,
+			maskPosition: maskAt(cursor.curPos),
 		});
+		cursor.positions.push(cursor.curPos);
 
 		cursor.lastPos = cursor.curPos;
 		cursor.lastTime = time;

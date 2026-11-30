@@ -1,4 +1,9 @@
+#if defined(ORDERED_DITHER) && defined(GL_FRAGMENT_PRECISION_HIGH)
+// mediump is exact only up to 1024, and pixel coordinates past that break the Bayer pattern.
+precision highp float;
+#else
 precision mediump float;
+#endif
 
 varying vec3 v_color;
 varying vec2 v_uv;
@@ -17,6 +22,20 @@ const vec2 GRADIENT_NOISE_B = vec2(0.06711056, 0.00583715);
 float gradientNoise(in vec2 uv) {
     return fract(GRADIENT_NOISE_A * fract(dot(uv, GRADIENT_NOISE_B)));
 }
+
+#ifdef ORDERED_DITHER
+const float DITHER_LEVELS = 6.0;
+uniform float u_ditherCell;
+
+float bayer2(vec2 a) {
+    a = mod(floor(a), 2.0);
+    return fract(a.x * 0.5 + a.y * 0.75);
+}
+
+float bayer8(vec2 a) {
+    return (bayer2(0.25 * a) * 0.25 + bayer2(0.5 * a)) * 0.25 + bayer2(a);
+}
+#endif
 
 void main() {
     float volumeEffect = u_volume * 2.0;
@@ -45,5 +64,11 @@ void main() {
     float mask = 0.6 + vignette * 0.4;
     result.rgb *= mask;
     
+#ifdef ORDERED_DITHER
+    float steps = DITHER_LEVELS - 1.0;
+    float t = bayer8(gl_FragCoord.xy / u_ditherCell);
+    result.rgb = floor(clamp(result.rgb, 0.0, 1.0) * steps + t) / steps;
+#endif
+
     gl_FragColor = result;
 }

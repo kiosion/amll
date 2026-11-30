@@ -313,6 +313,19 @@ describe("optimizeLyricLines", () => {
 		expect(followingLine.startTime).toBe(3000);
 	});
 
+	it("does not advance zero-length lines or use them as the gap boundary", () => {
+		const firstLine = createLine(1000, 2000);
+		const headingLine = createLine(2500, 2500);
+		const followingLine = createLine(3000, 4000);
+
+		optimizeWith([firstLine, headingLine, followingLine], {
+			tryAdvanceStartTime: true,
+		});
+
+		expect(headingLine.startTime).toBe(2500);
+		expect(followingLine.startTime).toBe(2400);
+	});
+
 	it("does not synchronize background start time when synchronization is disabled", () => {
 		const mainLine = createLine(1000, 2000);
 		const backgroundLine = createLine(1500, 1800, { isBG: true });

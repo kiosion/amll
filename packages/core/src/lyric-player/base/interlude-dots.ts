@@ -298,6 +298,11 @@ export abstract class InterludeDotsBase implements Disposable {
 		this.playing = true;
 	}
 
+	/** Returns whether the dots are idle or their position spring is at rest. */
+	public isSettled(): boolean {
+		return this.phase === "idle" || this.posY.isSettled();
+	}
+
 	/**
 	 * 把演出时钟对齐到指定的媒体时间，由宿主每次推送播放进度时调用
 	 */

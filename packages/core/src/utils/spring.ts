@@ -30,6 +30,7 @@ export class Spring {
 				position: number;
 		  }
 		| undefined;
+	private settled = true;
 	constructor(currentPosition = 0) {
 		this.targetPosition = currentPosition;
 		this.currentPosition = this.targetPosition;
@@ -38,6 +39,7 @@ export class Spring {
 		this.getV2 = () => 0;
 	}
 	private resetSolver() {
+		this.settled = false;
 		const curV = this.getV(this.currentTime);
 		this.currentTime = 0;
 		this.currentSolver = solveSpring(
@@ -65,8 +67,15 @@ export class Spring {
 		this.currentSolver = () => this.targetPosition;
 		this.getV = () => 0;
 		this.getV2 = () => 0;
+		this.settled =
+			this.queueParams === undefined && this.queuePosition === undefined;
+	}
+	/** Returns whether the spring is at rest with no queued change. */
+	isSettled(): boolean {
+		return this.settled;
 	}
 	update(delta: Duration = Duration.ZERO): void {
+		if (this.settled) return;
 		const dt = Duration.asSecsF64(delta);
 		this.currentTime += dt;
 		this.currentPosition = this.currentSolver(this.currentTime);
@@ -93,6 +102,7 @@ export class Spring {
 		delay: Duration = Duration.ZERO,
 	): void {
 		const delaySecs = Duration.asSecsF64(delay);
+		this.settled = false;
 		if (delaySecs > 0) {
 			this.queueParams = {
 				...(this.queuePosition ?? {}),
@@ -121,6 +131,7 @@ export class Spring {
 			return;
 		}
 
+		this.settled = false;
 		if (delaySecs > 0) {
 			this.queuePosition = {
 				...(this.queuePosition ?? {}),

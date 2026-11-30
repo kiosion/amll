@@ -60,15 +60,36 @@ describe("LyricLineEl word emphasis", () => {
 		expect(main.textContent).toBe("It's a femininomenon");
 		expect(main.querySelector(`.${styles.emphasize}`)).toBeNull();
 		expect(animate).toHaveBeenCalledTimes(words.length);
+		const lineStart = words[0].startTime;
+		const chunk = words.slice(2);
+		const chunkStart = chunk[0].startTime;
+		const chunkEnd = chunk[chunk.length - 1].endTime;
 		for (const [index, word] of words.entries()) {
+			const float =
+				index < 2
+					? { delay: word.startTime - lineStart, duration: 1000 }
+					: { delay: chunkStart - lineStart, duration: chunkEnd - chunkStart };
 			expect(animate).toHaveBeenNthCalledWith(index + 1, expect.any(Array), {
 				id: "float-word",
-				delay: word.startTime - words[0].startTime,
-				duration: Math.max(1000, word.endTime - word.startTime),
+				...float,
 				composite: "add",
 				fill: "both",
 				easing: "ease-out",
 			});
+		}
+	});
+
+	it("shortens the minimum float duration to three word periods on a fast line", () => {
+		const words: LyricWord[] = [
+			{ word: "go ", startTime: 0, endTime: 100 },
+			{ word: "go ", startTime: 100, endTime: 200 },
+			{ word: "go", startTime: 200, endTime: 300 },
+		];
+		const animate = vi.spyOn(HTMLElement.prototype, "animate");
+		renderWords(words);
+
+		for (const call of animate.mock.calls) {
+			expect(call[1]).toMatchObject({ id: "float-word", duration: 300 });
 		}
 	});
 
@@ -123,6 +144,27 @@ describe("LyricLineEl word emphasis", () => {
 		expect(main.querySelectorAll(`.${styles.emphasize}`)).toHaveLength(
 			emphasized ? 1 : 0,
 		);
+	});
+
+	it("strengthens only the last sung word of the line", () => {
+		const animate = vi.spyOn(HTMLElement.prototype, "animate");
+		renderWords([
+			{ word: "baaaby ", startTime: 0, endTime: 2000 },
+			{ word: "my ", startTime: 2000, endTime: 2100 },
+			{ word: "by", startTime: 2100, endTime: 4100 },
+		]);
+		const glowDurations = animate.mock.calls
+			.map((call) => call[1] as KeyframeAnimationOptions)
+			.filter(
+				({ id }) =>
+					id?.startsWith("emphasize-word-") && id !== "emphasize-word-float",
+			)
+			.map((options) => options.duration);
+
+		expect(glowDurations).toEqual([
+			...new Array(6).fill(2000),
+			...new Array(2).fill(2400),
+		]);
 	});
 
 	it("preserves the duration threshold for individual CJK characters", () => {

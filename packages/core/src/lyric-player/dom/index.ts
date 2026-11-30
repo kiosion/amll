@@ -63,6 +63,7 @@ export type LyricLineMouseEventListener = (evt: LyricLineMouseEvent) => void;
  */
 export class DomLyricPlayer extends LyricPlayerBase {
 	private abortController = new AbortController();
+	private readonly pendingLines: LyricLineEl[] = [];
 	override currentLyricGroups: LyricLineGroup[] = [];
 
 	override onResize(): void {
@@ -235,9 +236,43 @@ export class DomLyricPlayer extends LyricPlayerBase {
 			group.update(d);
 		}
 
-		for (const group of this.currentLyricGroups) {
-			group.commitChanges();
+		try {
+			for (const group of this.currentLyricGroups) {
+				group.commitChanges(this.pendingLines);
+			}
+			for (const line of this.pendingLines) {
+				line.completeShow();
+			}
+		} finally {
+			this.pendingLines.length = 0;
 		}
+	}
+
+	/**
+	 * Returns true while playing, and while paused until the springs and brightness
+	 * fades of a visible page settle.
+	 * @internal
+	 */
+	override _needsAnimationFrame(): boolean {
+		if (this.getIsPlaying()) return true;
+		if (!this.isPageVisible || !this.getEnableSpring()) return false;
+		if (
+			!this.bottomLine.lineTransforms.posY.isSettled() ||
+			!this.interludeDots.isSettled()
+		) {
+			return true;
+		}
+		for (const group of this.currentLyricGroups) {
+			if (
+				!group.posY.isSettled() ||
+				!group.bgSlideY.isSettled() ||
+				!group.mainLine.isAnimationSettled() ||
+				(group.bgLine && !group.bgLine.isAnimationSettled())
+			) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	override dispose(): void {

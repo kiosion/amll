@@ -19,6 +19,10 @@ import { LineBrightness } from "./line-brightness.ts";
 /** 歌词行被禁用后，强调动画回落到原状所用的最长时长（毫秒） */
 const EMPHASIZE_SETTLE_MS = 250;
 
+// Words floating at once. A float lasts this many average word periods of its
+// line, at most 1s and at least its own word.
+const FLOAT_OVERLAP = 3;
+
 interface RealWord extends LyricWord {
 	mainElement: HTMLSpanElement;
 	subElements: HTMLSpanElement[];
@@ -227,11 +231,23 @@ export class LyricLineEl extends LyricLineBase {
 	}
 	// private _hide = true;
 
-	show(): void {
+	/**
+	 * Builds the line on entering the render range and runs {@link completeShow}.
+	 * With `pendingLines`, queues the line instead, for the caller to complete once
+	 * every line of the frame is built.
+	 */
+	show(pendingLines?: LyricLineEl[]): void {
 		if (!this.built) {
-			this.rebuildElement();
+			this.buildContent();
 			this.built = true;
-		} else if (!this.maskAnimator) {
+		}
+		if (pendingLines) pendingLines.push(this);
+		else this.completeShow();
+	}
+
+	/** Measures and masks a line that {@link show} has built. */
+	completeShow(): void {
+		if (!this.maskAnimator) {
 			// 遮罩曾随元素重建而释放，重新进入渲染范围时需重新构建
 			this.updateMaskImageSync();
 		}
@@ -254,6 +270,11 @@ export class LyricLineEl extends LyricLineBase {
 	}
 
 	override rebuildElement(): void {
+		this.buildContent();
+		this.syncMaskAfterRebuild();
+	}
+
+	private buildContent(): void {
 		this.disposeElements();
 		const main = this.element.children[0] as HTMLDivElement;
 		const trans = this.element.children[1] as HTMLDivElement;
@@ -262,19 +283,29 @@ export class LyricLineEl extends LyricLineBase {
 		if (this.lyricPlayer._getIsNonDynamic()) {
 			main.textContent = this.lyricLine.words.map((w) => w.word).join("");
 			this.setSubLinesText(trans, roman);
-			this.syncMaskAfterRebuild();
 			return;
 		}
 
 		const chunkedWords = chunkAndSplitLyricWords(this.lyricLine.words);
+		const sungChunks = chunkedWords.filter(
+			(chunk) => Array.isArray(chunk) || chunk.word.trim(),
+		);
+		const sungWords = sungChunks.flat();
+		const sungSpan =
+			Math.max(...sungWords.map((word) => word.endTime)) -
+			Math.min(...sungWords.map((word) => word.startTime));
+		const minFloatDuration = Math.min(
+			1000,
+			(sungSpan / sungChunks.length) * FLOAT_OVERLAP,
+		);
+		const lastSungChunk = sungChunks[sungChunks.length - 1];
 		main.innerHTML = "";
 
 		for (const chunk of chunkedWords) {
-			this.buildWord(chunk, main);
+			this.buildWord(chunk, main, chunk === lastSungChunk, minFloatDuration);
 		}
 
 		this.setSubLinesText(trans, roman);
-		this.syncMaskAfterRebuild();
 	}
 
 	/**
@@ -309,7 +340,8 @@ export class LyricLineEl extends LyricLineBase {
 	private createWord(
 		word: LyricWord,
 		shouldEmphasize: boolean,
-		floatWord: LyricWord = word,
+		floatWord: LyricWord,
+		minFloatDuration: number,
 	): RealWord {
 		const mainWordEl = document.createElement("span");
 		const subElements: HTMLSpanElement[] = [];
@@ -391,6 +423,7 @@ export class LyricLineEl extends LyricLineBase {
 							word: floatWord,
 							lineStartTime: this.lyricLine.startTime,
 							isBG: this.lyricLine.isBG,
+							minDuration: minFloatDuration,
 						}),
 					],
 			width: 0,
@@ -402,7 +435,12 @@ export class LyricLineEl extends LyricLineBase {
 		return realWord;
 	}
 
-	private buildWord(input: LyricWord | LyricWord[], main: HTMLDivElement) {
+	private buildWord(
+		input: LyricWord | LyricWord[],
+		main: HTMLDivElement,
+		isLastWord: boolean,
+		minFloatDuration: number,
+	) {
 		const chunk = Array.isArray(input) ? input : [input];
 		if (chunk.length === 0) return;
 
@@ -445,7 +483,7 @@ export class LyricLineEl extends LyricLineBase {
 				continue;
 			}
 
-			const realWord = this.createWord(word, emp, emp ? merged : word);
+			const realWord = this.createWord(word, emp, merged, minFloatDuration);
 
 			if (emp) {
 				characterElements.push(...realWord.subElements);
@@ -462,11 +500,6 @@ export class LyricLineEl extends LyricLineBase {
 				0,
 			);
 
-			const lineWords = this.lyricLine.words;
-			const isLastWord =
-				lineWords.length > 0 &&
-				merged.word.includes(lineWords[lineWords.length - 1].word);
-
 			lastWordOfChunk.elementAnimations.push(
 				...createEmphasizeAnimation({
 					word: merged,
@@ -475,7 +508,7 @@ export class LyricLineEl extends LyricLineBase {
 					delay: merged.startTime - this.lyricLine.startTime,
 					rubyCharCount: rubyCharCount,
 					isBG: this.lyricLine.isBG,
-					isLastWord: isLastWord,
+					isLastWord,
 				}),
 			);
 		}
@@ -668,6 +701,13 @@ export class LyricLineEl extends LyricLineBase {
 		if (scaleMoving) {
 			this.isUiDirty = true;
 		}
+	}
+
+	/** Returns whether the line's scale spring is at rest with no brightness copy left to release. */
+	isAnimationSettled(): boolean {
+		return (
+			this.lineTransforms.scale.isSettled() && !this.brightness.isReleasePending
+		);
 	}
 
 	override commitChanges(): void {

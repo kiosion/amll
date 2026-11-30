@@ -16,6 +16,7 @@ export type { TitaniumRendererOptions } from "./titanium/index.ts";
 export { TitaniumRenderer } from "./titanium/index.ts";
 
 import type { AbstractBaseRenderer, BaseRenderer } from "./base.ts";
+import { MeshGradientRenderer } from "./mesh-renderer/index.ts";
 
 export class BackgroundRender<Renderer extends BaseRenderer>
 	implements AbstractBaseRenderer
@@ -70,14 +71,30 @@ export class BackgroundRender<Renderer extends BaseRenderer>
 	setLowFreqVolume(volume: number): void {
 		this.renderer.setLowFreqVolume(volume);
 	}
+	/** Sets the mesh subdivisions per control-point cell. Other renderers than `MeshGradientRenderer` ignore it. */
+	setSubdivision(subDivisions: number): void {
+		if (this.renderer instanceof MeshGradientRenderer)
+			this.renderer.setSubdivision(subDivisions);
+	}
+	/** Turns ordered dithering on or off. Other renderers than `MeshGradientRenderer` ignore it. */
+	setDither(enable: boolean): void {
+		if (this.renderer instanceof MeshGradientRenderer)
+			this.renderer.setDither(enable);
+	}
+	/** Sets the edge of one dither matrix cell, in canvas pixels. Other renderers than `MeshGradientRenderer` ignore it. */
+	setDitherCell(size: number): void {
+		if (this.renderer instanceof MeshGradientRenderer)
+			this.renderer.setDitherCell(size);
+	}
 	setHasLyric(hasLyric: boolean): void {
 		this.renderer.setHasLyric(hasLyric);
 	}
 	setAlbum(
 		albumSource: string | HTMLImageElement | HTMLVideoElement,
 		isVideo?: boolean,
+		keepShape?: boolean,
 	): Promise<void> {
-		return this.renderer.setAlbum(albumSource, isVideo);
+		return this.renderer.setAlbum(albumSource, isVideo, keepShape);
 	}
 	getElement(): HTMLCanvasElement {
 		return this.element;

@@ -18,9 +18,14 @@ import { GLProgram } from "../gl-program.ts";
 import { blurImage } from "../img.ts";
 import { isWebGL1Supported } from "../support.ts";
 import { generateControlPoints } from "./cp-generate.ts";
-import { CONTROL_POINT_PRESETS } from "./cp-presets.ts";
+import {
+	CONTROL_POINT_PRESETS,
+	type ControlPointPreset,
+} from "./cp-presets.ts";
 import meshFragShader from "./mesh.frag.glsl?raw";
 import meshVertShader from "./mesh.vert.glsl?raw";
+
+const ditherFragShader = `#define ORDERED_DITHER\n${meshFragShader}`;
 
 const quadVertShader = `
 attribute vec2 a_pos;
@@ -697,6 +702,11 @@ export class MeshGradientRenderer extends BaseRenderer {
 	private paused = false;
 	private staticMode = false;
 	private mainProgram!: GLProgram;
+	private ditherProgram: GLProgram | null = null;
+	private dither = false;
+	private ditherCell = 2;
+	private subDivisions = 50;
+	private lastPreset: ControlPointPreset | null = null;
 	private quadProgram!: GLProgram;
 	private quadBuffer!: WebGLBuffer;
 	private fbo: WebGLFramebuffer | null = null;
@@ -745,8 +755,6 @@ export class MeshGradientRenderer extends BaseRenderer {
 			gl.ONE,
 			gl.ONE_MINUS_SRC_ALPHA,
 		);
-		gl.enable(gl.DEPTH_TEST);
-		gl.depthFunc(gl.ALWAYS);
 
 		this.mainProgram = new GLProgram(
 			gl,
@@ -754,6 +762,7 @@ export class MeshGradientRenderer extends BaseRenderer {
 			meshFragShader,
 			"main-program-mg",
 		);
+		this.ditherProgram = this.dither ? this.createDitherProgram() : null;
 
 		this.quadProgram = new GLProgram(
 			gl,
@@ -772,21 +781,37 @@ export class MeshGradientRenderer extends BaseRenderer {
 		);
 	}
 
-	private createMeshState(imageData: ImageData): MeshState {
+	private createDitherProgram(): GLProgram {
+		const program = new GLProgram(
+			this.gl,
+			meshVertShader,
+			ditherFragShader,
+			"dither-program-mg",
+			this.mainProgram.attrs,
+		);
+		program.use();
+		program.setUniform1f("u_ditherCell", this.ditherCell);
+		return program;
+	}
+
+	private createMeshState(imageData: ImageData, keepShape = false): MeshState {
 		const newMesh = new BHPMesh(
 			this.gl,
 			this.mainProgram.attrs.a_pos,
 			this.mainProgram.attrs.a_color,
 			this.mainProgram.attrs.a_uv,
 		);
-		newMesh.resetSubdivition(50);
+		newMesh.resetSubdivition(this.subDivisions);
 
 		const chosenPreset =
-			Math.random() > 0.8
-				? generateControlPoints(6, 6)
-				: CONTROL_POINT_PRESETS[
-						Math.floor(Math.random() * CONTROL_POINT_PRESETS.length)
-					];
+			keepShape && this.lastPreset
+				? this.lastPreset
+				: Math.random() > 0.8
+					? generateControlPoints(6, 6)
+					: CONTROL_POINT_PRESETS[
+							Math.floor(Math.random() * CONTROL_POINT_PRESETS.length)
+						];
+		this.lastPreset = chosenPreset;
 
 		newMesh.resizeControlPoints(chosenPreset.width, chosenPreset.height);
 		const uPower = 2 / (chosenPreset.width - 1);
@@ -865,6 +890,38 @@ export class MeshGradientRenderer extends BaseRenderer {
 		this.meshStates[this.meshStates.length - 1]?.mesh?.resetSubdivition(
 			subDivisions,
 		);
+	}
+
+	/** Sets the subdivisions per control-point cell on every mesh, rounded and at least 2. */
+	setSubdivision(subDivisions: number): void {
+		const n = Math.max(2, Math.round(subDivisions) || 0);
+		if (n === this.subDivisions) return;
+		this.subDivisions = n;
+		for (const state of this.meshStates) {
+			state.mesh.resetSubdivition(n);
+			state.mesh.updateMesh();
+		}
+		this.requestTick();
+	}
+
+	/** Turns ordered dithering on or off, and compiles the dither program on first use. */
+	setDither(enable: boolean): void {
+		if (enable === this.dither) return;
+		if (enable && !this.ditherProgram && !this.contextLost) {
+			this.ditherProgram = this.createDitherProgram();
+		}
+		this.dither = enable;
+		this.requestTick();
+	}
+
+	/** Sets the edge of one dither matrix cell, in canvas pixels. */
+	setDitherCell(size: number): void {
+		if (size === this.ditherCell) return;
+		this.ditherCell = size;
+		if (!this.ditherProgram) return;
+		this.ditherProgram.use();
+		this.ditherProgram.setUniform1f("u_ditherCell", size);
+		this.requestTick();
 	}
 
 	private onTick(tickTime: number) {
@@ -1013,6 +1070,9 @@ export class MeshGradientRenderer extends BaseRenderer {
 		const lerpFactor = Math.min(1.0, delta / 100.0);
 		this.smoothedVolume += (this.volume - this.smoothedVolume) * lerpFactor;
 
+		const program =
+			this.dither && this.ditherProgram ? this.ditherProgram : this.mainProgram;
+
 		// 渲染所有网格状态
 		for (const state of this.meshStates) {
 			// 1. 渲染到 FBO
@@ -1021,19 +1081,19 @@ export class MeshGradientRenderer extends BaseRenderer {
 			gl.clearColor(0, 0, 0, 0);
 			gl.clear(gl.COLOR_BUFFER_BIT);
 
-			this.mainProgram.use();
+			program.use();
 			gl.activeTexture(gl.TEXTURE0);
 			const uTime = tickTime / 10000;
-			this.mainProgram.setUniform1f(
+			program.setUniform1f(
 				"u_aspect",
 				this.manualControl ? 1 : this.canvas.width / this.canvas.height,
 			);
-			this.mainProgram.setUniform1i("u_texture", 0);
-			this.mainProgram.setUniform1f("u_volume", this.volume);
-			this.mainProgram.setUniform1f("u_alpha", 1.0);
-			const angle = (uTime + this.volume) * 2.0;
-			this.mainProgram.setUniform1f("u_sinAngle", Math.sin(angle));
-			this.mainProgram.setUniform1f("u_cosAngle", Math.cos(angle));
+			program.setUniform1i("u_texture", 0);
+			program.setUniform1f("u_volume", this.smoothedVolume);
+			program.setUniform1f("u_alpha", 1.0);
+			const angle = (uTime + this.smoothedVolume) * 2.0;
+			program.setUniform1f("u_sinAngle", Math.sin(angle));
+			program.setUniform1f("u_cosAngle", Math.cos(angle));
 
 			state.texture.bind();
 			state.mesh.bind();
@@ -1085,7 +1145,11 @@ export class MeshGradientRenderer extends BaseRenderer {
 	constructor(canvas: HTMLCanvasElement) {
 		super(canvas);
 
-		const gl = canvas.getContext("webgl", { antialias: true });
+		const gl = canvas.getContext("webgl", {
+			antialias: false,
+			depth: false,
+			stencil: false,
+		});
 		if (!gl) throw new Error("WebGL not supported");
 		this.gl = gl;
 		this.initializeGLResources();
@@ -1123,6 +1187,7 @@ export class MeshGradientRenderer extends BaseRenderer {
 	override async setAlbum(
 		albumSource?: string | HTMLImageElement | HTMLVideoElement,
 		isVideo?: boolean,
+		keepShape?: boolean,
 	): Promise<void> {
 		const requestId = ++this.albumRequestId;
 		this.albumLoadController?.abort();
@@ -1268,11 +1333,12 @@ export class MeshGradientRenderer extends BaseRenderer {
 
 		blurImage(imageData, 2, 4);
 
-		if (this.manualControl && this.meshStates.length > 0) {
-			this.meshStates[0].texture.dispose();
-			this.meshStates[0].texture = new GLTexture(this.gl, imageData);
+		if ((this.manualControl || keepShape) && this.meshStates.length > 0) {
+			const state = this.meshStates[this.meshStates.length - 1];
+			state.texture.dispose();
+			state.texture = new GLTexture(this.gl, imageData);
 		} else {
-			this.meshStates.push(this.createMeshState(imageData));
+			this.meshStates.push(this.createMeshState(imageData, keepShape));
 		}
 
 		this.isNoCover = false;
@@ -1301,6 +1367,7 @@ export class MeshGradientRenderer extends BaseRenderer {
 		}
 		this._disposed = true;
 		this.mainProgram.dispose();
+		this.ditherProgram?.dispose();
 		this.quadProgram.dispose();
 		this.gl.deleteBuffer(this.quadBuffer);
 		if (this.fbo) this.gl.deleteFramebuffer(this.fbo);
@@ -1309,6 +1376,8 @@ export class MeshGradientRenderer extends BaseRenderer {
 			state.mesh.dispose();
 			state.texture.dispose();
 		}
+		// Browsers cap live WebGL contexts; waiting for GC lets a new renderer evict a visible one.
+		this.gl.getExtension("WEBGL_lose_context")?.loseContext();
 	}
 
 	enablePerformanceMonitor(enable: boolean): void {

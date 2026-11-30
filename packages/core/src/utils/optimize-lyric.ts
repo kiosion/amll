@@ -213,7 +213,9 @@ function tryAdvanceStartTime(lines: LyricLine[], syncBackgroundLines: boolean) {
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		if (line.isBG) continue;
+		// Zero-length lines are section headings. Advancing one highlights it early,
+		// and as the previous line it would shorten the next line's lead.
+		if (line.isBG || line.endTime <= line.startTime) continue;
 
 		const originalStartTime = line.startTime;
 		const originalEndTime = line.endTime;

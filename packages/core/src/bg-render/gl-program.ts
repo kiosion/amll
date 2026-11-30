@@ -23,6 +23,7 @@ export class GLProgram implements Disposable {
 		vertexShaderSource: string,
 		fragmentShaderSource: string,
 		private readonly label = "unknown",
+		attribLocations?: { [name: string]: number },
 	) {
 		this.gl = gl;
 		const vertexShader = this.createShader(
@@ -35,7 +36,11 @@ export class GLProgram implements Disposable {
 				gl.FRAGMENT_SHADER,
 				fragmentShaderSource,
 			);
-			this.program = this.createProgram(vertexShader, fragmentShader);
+			this.program = this.createProgram(
+				vertexShader,
+				fragmentShader,
+				attribLocations,
+			);
 		} catch (error) {
 			gl.deleteShader(vertexShader);
 			if (fragmentShader) gl.deleteShader(fragmentShader);
@@ -75,12 +80,16 @@ export class GLProgram implements Disposable {
 	private createProgram(
 		vertexShader: WebGLShader,
 		fragmentShader: WebGLShader,
+		attribLocations?: { [name: string]: number },
 	): WebGLProgram {
 		const gl = this.gl;
 		const program = gl.createProgram();
 		if (!program) throw new Error("Failed to create program");
 		gl.attachShader(program, vertexShader);
 		gl.attachShader(program, fragmentShader);
+		for (const [name, location] of Object.entries(attribLocations ?? {})) {
+			gl.bindAttribLocation(program, location, name);
+		}
 		gl.linkProgram(program);
 		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
 			const errLog = gl.getProgramInfoLog(program);

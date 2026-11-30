@@ -365,6 +365,7 @@ describe("TimelineController seek", () => {
 		const seeked = makeController(...ranges);
 		tick(seeked, 13000, true);
 		expect(highlighted(seeked)).toEqual([0]);
+		expect(seeked.getSnapshot().scrollToIndex).toBe(0);
 	});
 
 	it("matches all lines sharing the same start time when seeking", () => {
@@ -701,6 +702,30 @@ describe("TimelineController interlude boundaries and multiple interludes", () =
 		tick(c, 18000);
 		expect(highlighted(c)).toEqual([2]);
 		expect(c.getSnapshot().isFocusOnInterlude).toBe(false);
+	});
+
+	it("spans zero-length lines inside a gap and anchors on the previous timed line", () => {
+		const c = makeController([0, 1000], [5000, 5000], [9000, 10000]);
+
+		tick(c, 1000);
+		const interlude = c.getSnapshot().activeInterlude;
+		expect(millis(interlude?.startTime)).toBe(1000);
+		expect(millis(interlude?.endTime)).toBe(9000);
+		expect(interlude?.anchorLineIndex).toBe(0);
+
+		tick(c, 6000);
+		expect(c.getSnapshot().activeInterlude).toBe(interlude);
+		expect(c.getSnapshot().isFocusOnInterlude).toBe(true);
+	});
+
+	it("anchors a leading interlude before the first line when it starts with a zero-length line", () => {
+		const c = makeController([3000, 3000], [8000, 9000]);
+
+		tick(c, 1000);
+		const interlude = c.getSnapshot().activeInterlude;
+		expect(millis(interlude?.startTime)).toBe(0);
+		expect(millis(interlude?.endTime)).toBe(8000);
+		expect(interlude?.anchorLineIndex).toBe(-1);
 	});
 
 	it("resumes lyrics when playback reaches the end of an interlude entered via seek", () => {

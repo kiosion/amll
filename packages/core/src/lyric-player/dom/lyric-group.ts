@@ -57,7 +57,7 @@ export class LyricLineGroup extends LyricLineGroupBase<LyricLineEl> {
 		return top < viewportHeight + overscan && top + height > -overscan;
 	}
 
-	show(): void {
+	show(pendingLines?: LyricLineEl[]): void {
 		if (!this.element.parentElement) {
 			const playerEl = this.lyricPlayer.getElement();
 			const groups = this.lyricPlayer.currentLyricGroups;
@@ -81,8 +81,8 @@ export class LyricLineGroup extends LyricLineGroupBase<LyricLineEl> {
 			}
 		}
 
-		this.mainLine.show();
-		this.bgLine?.show();
+		this.mainLine.show(pendingLines);
+		this.bgLine?.show(pendingLines);
 	}
 
 	hide(): void {
@@ -101,9 +101,9 @@ export class LyricLineGroup extends LyricLineGroupBase<LyricLineEl> {
 		super.update(delta);
 	}
 
-	override commitChanges(): void {
+	override commitChanges(pendingLines?: LyricLineEl[]): void {
 		if (this.isInRenderRange()) {
-			this.show();
+			this.show(pendingLines);
 			super.commitChanges();
 		} else {
 			this.hide();

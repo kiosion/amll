@@ -20,6 +20,11 @@ export interface FloatAnimationOptions {
 	 * 背景歌词行的上浮位移幅度是主歌词行的两倍
 	 */
 	isBG: boolean;
+
+	/**
+	 * Shortest duration of the float, in milliseconds. Defaults to 1000.
+	 */
+	minDuration?: number;
 }
 
 /**
@@ -37,10 +42,10 @@ export function createFloatAnimation(
 	wordEl: HTMLElement,
 	options: FloatAnimationOptions,
 ): Animation {
-	const { word, lineStartTime, isBG } = options;
+	const { word, lineStartTime, isBG, minDuration = 1000 } = options;
 
 	const delay = word.startTime - lineStartTime;
-	const duration = Math.max(1000, word.endTime - word.startTime);
+	const duration = Math.max(minDuration, word.endTime - word.startTime);
 
 	let up = 0.05;
 	if (isBG) {
