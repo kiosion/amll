@@ -1,5 +1,6 @@
 import { clamp, clamp01 } from "#utils/clamp.ts";
 import { isRTL } from "#utils/is-rtl.ts";
+import { seekAnimation } from "../seek.ts";
 import type { LineMaskAnimator, MaskContext, MaskTargetWord } from "./types.ts";
 import { generateFadeGradient } from "./utils.ts";
 
@@ -40,17 +41,46 @@ function narrowedFadeWidth(fadeWidth: number, wordWidth: number): number {
 }
 
 function trackAt(times: number[], positions: number[], ms: number): number {
-	if (times.length === 0 || ms <= times[0]) return positions[0] ?? 0;
-	for (let i = 1; i < times.length; i++) {
-		if (ms >= times[i]) continue;
-		const span = times[i] - times[i - 1];
-		if (span <= 0) return positions[i];
-		return (
-			positions[i - 1] +
-			((positions[i] - positions[i - 1]) * (ms - times[i - 1])) / span
-		);
+	const last = times.length - 1;
+	if (last < 0 || ms <= times[0]) return positions[0] ?? 0;
+	if (ms >= times[last]) return positions[last];
+	// The first keyframe later than `ms`; times never decrease.
+	let lo = 1;
+	let hi = last;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (ms < times[mid]) hi = mid;
+		else lo = mid + 1;
 	}
-	return positions[positions.length - 1];
+	const span = times[lo] - times[lo - 1];
+	if (span <= 0) return positions[lo];
+	return (
+		positions[lo - 1] +
+		((positions[lo] - positions[lo - 1]) * (ms - times[lo - 1])) / span
+	);
+}
+
+/**
+ * Returns the last time the track sits at or below `minOffset` and the first
+ * time it reaches 0, or infinities for a track that ever decreases.
+ */
+function restingBounds(
+	times: number[],
+	positions: number[],
+	minOffset: number,
+): readonly [before: number, after: number] {
+	let before = Number.NEGATIVE_INFINITY;
+	let after = Number.POSITIVE_INFINITY;
+	for (let i = 0; i < positions.length; i++) {
+		if (i > 0 && positions[i] < positions[i - 1]) {
+			return [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
+		}
+		if (positions[i] <= minOffset) before = times[i];
+		if (positions[i] >= 0 && after === Number.POSITIVE_INFINITY) {
+			after = times[i];
+		}
+	}
+	return [before, after];
 }
 
 /**
@@ -62,11 +92,22 @@ function smoothSweep(
 	frames: Keyframe[],
 	positions: number[],
 	totalDuration: number,
+	minOffset: number,
 	maskAt: (position: number) => string,
 ): Keyframe[] {
 	if (frames.length < 2 || !(totalDuration > 0)) return frames;
 	const times = frames.map((frame) => Number(frame.offset) * totalDuration);
+	const [restsBefore, restsAfter] = restingBounds(times, positions, minOffset);
 	const averaged = (ms: number) => {
+		const firstTap =
+			ms - SWEEP_WINDOW_MS / 2 + (SWEEP_WINDOW_MS * 0.5) / SWEEP_TAPS;
+		const lastTap =
+			ms -
+			SWEEP_WINDOW_MS / 2 +
+			(SWEEP_WINDOW_MS * (SWEEP_TAPS - 0.5)) / SWEEP_TAPS;
+		// Every tap falls on a rest, and maskAt clamps their average to it.
+		if (lastTap < restsBefore) return minOffset;
+		if (firstTap > restsAfter) return 0;
 		let sum = 0;
 		for (let i = 0; i < SWEEP_TAPS; i++) {
 			sum += trackAt(
@@ -78,26 +119,42 @@ function smoothSweep(
 		return sum / SWEEP_TAPS;
 	};
 
+	const restingStartMask = maskAt(minOffset);
+	const restingEndMask = maskAt(0);
 	const out: Keyframe[] = [];
-	let held: Keyframe | null = null;
+	let lastMask: string | undefined;
+	let heldMs: number | undefined;
 	const pushSampledKeyframe = (ms: number) => {
-		const frame: Keyframe = {
-			offset: clamp01(ms / totalDuration),
-			maskPosition: maskAt(averaged(ms)),
-		};
-		const last = out[out.length - 1];
-		if (last && frame.maskPosition === last.maskPosition) {
-			held = frame;
+		const position = averaged(ms);
+		const maskPosition =
+			position === minOffset
+				? restingStartMask
+				: position === 0
+					? restingEndMask
+					: maskAt(position);
+		if (maskPosition === lastMask) {
+			heldMs = ms;
 			return;
 		}
-		if (held) out.push(held);
-		held = null;
-		out.push(frame);
+		if (heldMs !== undefined) {
+			out.push({
+				offset: clamp01(heldMs / totalDuration),
+				maskPosition: lastMask,
+			});
+		}
+		heldMs = undefined;
+		lastMask = maskPosition;
+		out.push({ offset: clamp01(ms / totalDuration), maskPosition });
 	};
 	for (let ms = 0; ms < totalDuration; ms += SWEEP_STEP_MS)
 		pushSampledKeyframe(ms);
 	pushSampledKeyframe(totalDuration);
-	if (held) out.push(held);
+	if (heldMs !== undefined) {
+		out.push({
+			offset: clamp01(heldMs / totalDuration),
+			maskPosition: lastMask,
+		});
+	}
 	return out.length > 1 ? out : frames;
 }
 
@@ -150,34 +207,15 @@ export class WebMaskAnimator implements LineMaskAnimator {
 	}
 
 	public setCurrentTime(timeRelative: number, isPlaying: boolean): void {
-		const t = Math.min(this.totalFadeDuration, Math.max(0, timeRelative));
+		const t = Math.min(this.totalFadeDuration, timeRelative);
 		for (const a of this.animations) {
-			a.currentTime = t;
-			a.playbackRate = 1;
-			const endTime = this.getAnimationEndTime(a);
-
-			if (isPlaying && t < endTime) {
-				a.play();
-			} else {
-				a.pause();
-			}
+			seekAnimation(a, t, isPlaying);
 		}
 	}
 
 	public pause(): void {
 		for (const a of this.animations) {
 			a.pause();
-		}
-	}
-
-	public resume(): void {
-		for (const a of this.animations) {
-			const endTime = this.getAnimationEndTime(a);
-			const currentTime = Number(a.currentTime ?? 0);
-
-			if (a.playState !== "finished" && currentTime < endTime) {
-				a.play();
-			}
 		}
 	}
 
@@ -198,14 +236,16 @@ export class WebMaskAnimator implements LineMaskAnimator {
 
 			this.updateWordMaskStyles(wordEl, word, fadeWidth, rtl);
 
-			const { frames, positions, maskAt } = this.generateWordKeyframes(
-				word,
-				widthBefore,
-				fadeWidth,
-				rtl,
-			);
+			const { frames, positions, minOffset, maskAt } =
+				this.generateWordKeyframes(word, widthBefore, fadeWidth, rtl);
 			const sweep = trimSweep(
-				smoothSweep(frames, positions, this.totalFadeDuration, maskAt),
+				smoothSweep(
+					frames,
+					positions,
+					this.totalFadeDuration,
+					minOffset,
+					maskAt,
+				),
 				this.totalFadeDuration,
 			);
 			widthBefore += word.width;
@@ -260,7 +300,7 @@ export class WebMaskAnimator implements LineMaskAnimator {
 		fadeWidth: number,
 		rtl: boolean,
 	): Pick<KeyframeTimelineCursor, "frames" | "positions"> &
-		Pick<KeyframeConfig, "maskAt"> {
+		Pick<KeyframeConfig, "minOffset" | "maskAt"> {
 		// 计算目标单词的前置累加宽度与有效位移边界
 		const widthBeforeSelf = widthBefore + (this.words[0] ? fadeWidth : 0);
 
@@ -307,7 +347,12 @@ export class WebMaskAnimator implements LineMaskAnimator {
 			}
 		}
 
-		return { frames: cursor.frames, positions: cursor.positions, maskAt };
+		return {
+			frames: cursor.frames,
+			positions: cursor.positions,
+			minOffset,
+			maskAt,
+		};
 	}
 
 	private advancePauseTimeline(
@@ -468,11 +513,6 @@ export class WebMaskAnimator implements LineMaskAnimator {
 
 		cursor.lastPos = cursor.curPos;
 		cursor.lastTime = time;
-	}
-
-	private getAnimationEndTime(animation: Animation): number {
-		const timing = animation.effect?.getComputedTiming();
-		return Number(timing?.delay ?? 0) + Number(timing?.duration ?? 0);
 	}
 
 	public dispose(): void {

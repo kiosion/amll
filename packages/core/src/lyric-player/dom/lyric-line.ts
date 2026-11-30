@@ -2,7 +2,6 @@ import type { LyricLine, LyricWord } from "#interfaces";
 import { LyricLineRenderMode } from "#lyric/base/consts.ts";
 import { LyricLineBase } from "#lyric/base/line.ts";
 import styles from "#styles/lyric-player.module.css";
-import { clampPositive } from "#utils/clamp.ts";
 import { isCJK } from "#utils/is-cjk.ts";
 import { LineBalancer } from "#utils/line-balancer.ts";
 import { chunkAndSplitLyricWords } from "#utils/lyric-split-words.ts";
@@ -13,6 +12,7 @@ import {
 	createFloatAnimation,
 	createLineMaskAnimator,
 	type LineMaskAnimator,
+	seekAnimation,
 } from "./animation/index.ts";
 import { LineBrightness } from "./line-brightness.ts";
 
@@ -125,20 +125,12 @@ export class LyricLineEl extends LyricLineBase {
 		this.element.classList.add(styles.active);
 		const main = this.element.children[0] as HTMLDivElement;
 
-		const relativeTime = clampPositive(
-			maskAnimationTime - this.lyricLine.startTime,
-		);
+		// Negative when the line is enabled with a group that starts before it.
+		const relativeTime = maskAnimationTime - this.lyricLine.startTime;
 
 		for (const word of this.splittedWords) {
 			for (const a of word.elementAnimations) {
-				a.currentTime = relativeTime;
-				a.playbackRate = 1;
-
-				const timing = a.effect?.getComputedTiming();
-				const endTime =
-					Number(timing?.delay ?? 0) + Number(timing?.duration ?? 0);
-				if (shouldPlay && relativeTime < endTime) a.play();
-				else a.pause();
+				seekAnimation(a, relativeTime, shouldPlay);
 			}
 		}
 
@@ -191,29 +183,8 @@ export class LyricLineEl extends LyricLineBase {
 		main.classList.remove(styles.active);
 	}
 
-	private lastWord?: RealWord;
-
 	async resume(): Promise<void> {
-		if (!this.isEnabled) return;
-		for (const word of this.splittedWords) {
-			for (const a of word.elementAnimations) {
-				if (
-					!this.lastWord ||
-					this.splittedWords.indexOf(this.lastWord) <
-						this.splittedWords.indexOf(word)
-				) {
-					const timing = a.effect?.getComputedTiming();
-					const endTime =
-						Number(timing?.delay ?? 0) + Number(timing?.duration ?? 0);
-					if (
-						a.playState !== "finished" &&
-						((a.currentTime as number) || 0) < endTime
-					)
-						a.play();
-				}
-			}
-		}
-		this.maskAnimator?.resume();
+		if (this.isEnabled) this.enable(this.lyricPlayer.getCurrentTime(), true);
 	}
 
 	async pause(): Promise<void> {

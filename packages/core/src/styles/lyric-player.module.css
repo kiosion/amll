@@ -135,7 +135,7 @@
 }
 
 .lyricBgLine {
-	opacity: 0.4;
+	opacity: 0.44;
 	font-size: max(calc(1em * var(--amll-lp-bg-line-scale, 0.7)), 10px);
 	transition:
 		background-color 0.25s,
@@ -146,7 +146,7 @@
 	}
 
 	&.active {
-		opacity: 0.4;
+		opacity: 0.44;
 	}
 }
 

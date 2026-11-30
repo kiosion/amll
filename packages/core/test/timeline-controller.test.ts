@@ -640,7 +640,7 @@ describe("TimelineController interlude boundaries and multiple interludes", () =
 		expect(c.getSnapshot().isFocusOnInterlude).toBe(true);
 	});
 
-	it("does not form an interlude when gap is 1ms short of 7s, keeping previous line highlighted", () => {
+	it("does not form an interlude when gap is 1ms short of 7s, releasing the previous line", () => {
 		const c = makeController([0, 1000], [7999, 8999]);
 
 		tick(c, 500);
@@ -650,11 +650,15 @@ describe("TimelineController interlude boundaries and multiple interludes", () =
 		expect(c.getSnapshot().activeInterlude).toBeUndefined();
 		expect(playing(c)).toEqual([]);
 		expect(highlighted(c)).toEqual([0]);
+
+		tick(c, 1600);
+		expect(highlighted(c)).toEqual([]);
 		expect(c.getSnapshot().isFocusOnInterlude).toBe(false);
+		expect(c.getSnapshot().scrollToIndex).toBe(0);
 
 		tick(c, 3000);
 		expect(c.getSnapshot().activeInterlude).toBeUndefined();
-		expect(highlighted(c)).toEqual([0]);
+		expect(highlighted(c)).toEqual([]);
 	});
 
 	it("produces an interlude for leading silence over 7s with anchor before first line", () => {
@@ -851,5 +855,123 @@ describe("TimelineController lyrics reload", () => {
 		expect(c.getSnapshot().activeInterlude).toBeUndefined();
 		expect(highlighted(c)).toEqual([0]);
 		expect(c.getSnapshot().isEndOfSong).toBe(false);
+	});
+});
+
+describe("TimelineController release across gaps", () => {
+	it("holds a finished line through a gap of up to 4s", () => {
+		const c = makeController([0, 1000], [5000, 6000]);
+
+		tick(c, 500);
+		tick(c, 1000);
+		expect(highlighted(c)).toEqual([0]);
+
+		tick(c, 4999);
+		expect(highlighted(c)).toEqual([0]);
+
+		tick(c, 5000);
+		expect(highlighted(c)).toEqual([1]);
+	});
+
+	it("releases a finished line after the hold when the gap exceeds 4s", () => {
+		const c = makeController([0, 1000], [5001, 6000]);
+
+		tick(c, 500);
+		tick(c, 1000);
+		expect(highlighted(c)).toEqual([0]);
+
+		tick(c, 1599);
+		expect(highlighted(c)).toEqual([0]);
+
+		const diff = tick(c, 1600);
+		expect(highlighted(c)).toEqual([]);
+		expect(diff.removedHighlighted).toEqual([0]);
+		expect(c.getSnapshot().scrollToIndex).toBe(0);
+
+		tick(c, 5001);
+		expect(highlighted(c)).toEqual([1]);
+	});
+
+	it("keeps overlapping lines highlighted while one of them still plays", () => {
+		const c = makeController([0, 1000], [500, 2000], [8000, 9000]);
+
+		tick(c, 600);
+		tick(c, 1500);
+		expect(highlighted(c)).toEqual([0, 1]);
+
+		tick(c, 2000);
+		expect(highlighted(c)).toEqual([0, 1]);
+
+		tick(c, 2600);
+		expect(highlighted(c)).toEqual([]);
+	});
+
+	it("measures the gap to the next sung line past a zero-length heading", () => {
+		const c = makeController([0, 1000], [3000, 3000], [6000, 7000]);
+
+		tick(c, 500);
+		tick(c, 1600);
+		expect(highlighted(c)).toEqual([]);
+	});
+
+	it("matches playback when seeking into a gap", () => {
+		const long = makeController([0, 1000], [6000, 7000]);
+		tick(long, 3000, true);
+		expect(highlighted(long)).toEqual([]);
+
+		const short = makeController([0, 1000], [3000, 4000]);
+		tick(short, 2000, true);
+		expect(highlighted(short)).toEqual([0]);
+	});
+});
+
+describe("TimelineController groups whose background line outlasts the main line", () => {
+	function makeControllerWithLongBackground(nextStart: number) {
+		const controller = new TimelineController();
+		controller.setTimeBounds([
+			{
+				startTime: MediaTime.fromMillis(0),
+				endTime: MediaTime.fromMillis(15000),
+				sungEndTime: MediaTime.fromMillis(2000),
+			},
+			...bounds([8000, 9500], [nextStart, nextStart + 2000]),
+		]);
+		return controller;
+	}
+
+	it("releases a finished line while only a background line still sings", () => {
+		const c = makeControllerWithLongBackground(15500);
+
+		tick(c, 1000);
+		tick(c, 8500);
+		expect(highlighted(c)).toEqual([0, 1]);
+
+		tick(c, 9500);
+		expect(playing(c)).toEqual([0]);
+		expect(highlighted(c)).toEqual([0, 1]);
+
+		tick(c, 10100);
+		expect(highlighted(c)).toEqual([0]);
+
+		tick(c, 15500);
+		expect(highlighted(c)).toEqual([2]);
+	});
+
+	it("holds the finished line through a short gap", () => {
+		const c = makeControllerWithLongBackground(13000);
+
+		tick(c, 1000);
+		tick(c, 8500);
+		tick(c, 9500);
+		expect(highlighted(c)).toEqual([0, 1]);
+	});
+
+	it("matches playback when seeking into the background tail", () => {
+		const c = makeControllerWithLongBackground(15500);
+		tick(c, 10000, true);
+		expect(highlighted(c)).toEqual([0, 1]);
+
+		tick(c, 10500, true);
+		expect(highlighted(c)).toEqual([0]);
 	});
 });

@@ -3,12 +3,15 @@ import { Spring } from "#utils/spring.ts";
 import { Duration, MediaTime } from "#utils/time.ts";
 import { LyricLineRenderMode } from "./consts.ts";
 import type { LyricLineBase } from "./line.ts";
+import { LINE_RELEASE_HOLD } from "./timeline.ts";
 
 export interface LyricPlayerFlags {
 	getEnableSpring(): boolean;
 	getEnableScale(): boolean;
 	getIsPlaying(): boolean;
 	getAlwaysPostpositionBackground(): boolean;
+	/** Returns the playback time in milliseconds. */
+	getCurrentTime(): number;
 }
 
 export abstract class LyricLineGroupBase<
@@ -37,10 +40,38 @@ export abstract class LyricLineGroupBase<
 
 	protected isUiDirty = true;
 
+	private isMainLineEnabled = false;
+	private mainLineSungEnd?: number;
+
 	constructor(
 		public mainLine: T,
 		public bgLine?: T | undefined,
 	) {}
+
+	/**
+	 * End of the main line's last word, which a background line can outlast.
+	 * Equals `endTime` for a group without a background line.
+	 */
+	get sungEndTime(): MediaTime {
+		if (!this.bgLine) return this.endTime;
+		if (this.mainLineSungEnd === undefined) {
+			const line = this.mainLine.getLine();
+			this.mainLineSungEnd =
+				line.words.length > 0
+					? Math.max(...line.words.map((word) => word.endTime))
+					: line.endTime;
+		}
+		return MediaTime.fromMillis(this.mainLineSungEnd);
+	}
+
+	private isMainLineActiveAt(time: number): boolean {
+		return (
+			!this.bgLine ||
+			time <
+				MediaTime.asMillis(this.sungEndTime) +
+					Duration.asMillis(LINE_RELEASE_HOLD)
+		);
+	}
 
 	get startTime(): MediaTime {
 		// 优化歌词时 `syncMainAndBackgroundLines` 已经把时间同步好了，直接读取主歌词的即可
@@ -106,10 +137,13 @@ export abstract class LyricLineGroupBase<
 		const renderMode = this.isActive
 			? LyricLineRenderMode.GRADIENT
 			: LyricLineRenderMode.SOLID;
+		const isMainActive =
+			this.isActive &&
+			this.isMainLineActiveAt(this.lyricPlayer.getCurrentTime());
 
 		const SCALE_ASPECT = enableScale ? 97 : 100;
 		let mainScale = 100;
-		if (!this.isActive && isPlaying) {
+		if (!isMainActive && isPlaying) {
 			mainScale = SCALE_ASPECT;
 		}
 
@@ -118,7 +152,7 @@ export abstract class LyricLineGroupBase<
 			1,
 			0,
 			delay,
-			renderMode,
+			isMainActive ? LyricLineRenderMode.GRADIENT : LyricLineRenderMode.SOLID,
 			this.inBrightnessWindow,
 		);
 
@@ -158,6 +192,15 @@ export abstract class LyricLineGroupBase<
 			}
 		}
 
+		if (
+			this.isMainLineEnabled &&
+			!this.isMainLineActiveAt(this.lyricPlayer.getCurrentTime())
+		) {
+			this.isMainLineEnabled = false;
+			this.mainLine.disable();
+			this.setLineTransformations(Duration.ZERO);
+		}
+
 		this.mainLine.update(delta);
 		this.bgLine?.update(delta);
 	}
@@ -178,11 +221,18 @@ export abstract class LyricLineGroupBase<
 	}
 
 	enable(time?: number, shouldPlay?: boolean): void {
-		this.mainLine.enable(time, shouldPlay);
+		if (this.isMainLineActiveAt(time ?? this.lyricPlayer.getCurrentTime())) {
+			this.isMainLineEnabled = true;
+			this.mainLine.enable(time, shouldPlay);
+		} else if (this.isMainLineEnabled) {
+			this.isMainLineEnabled = false;
+			this.mainLine.disable();
+		}
 		this.bgLine?.enable(time, shouldPlay);
 	}
 
 	disable(): void {
+		this.isMainLineEnabled = false;
 		this.mainLine.disable();
 		this.bgLine?.disable();
 	}

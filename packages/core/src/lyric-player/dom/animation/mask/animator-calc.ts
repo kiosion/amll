@@ -59,7 +59,6 @@ export class CalcMaskAnimator implements LineMaskAnimator {
 
 	public setCurrentTime(_timeRelative: number, _isPlaying: boolean): void {}
 	public pause(): void {}
-	public resume(): void {}
 
 	public dispose(): void {
 		for (const word of this.words) {

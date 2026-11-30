@@ -804,6 +804,7 @@ export abstract class LyricPlayerBase
 		const bounds = this.currentLyricGroups.map((group) => ({
 			startTime: group.startTime,
 			endTime: group.endTime,
+			sungEndTime: group.sungEndTime,
 		}));
 		this.timelineController.setTimeBounds(bounds);
 

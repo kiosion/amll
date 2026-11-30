@@ -59,6 +59,5 @@ export interface LineMaskAnimator {
 	 */
 	setCurrentTime(timeRelative: number, isPlaying: boolean): void;
 	pause(): void;
-	resume(): void;
 	dispose(): void;
 }

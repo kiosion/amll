@@ -5,6 +5,18 @@ import { Duration, MediaTime } from "#utils/time.ts";
  */
 const MIN_INTERLUDE_GAP = Duration.fromMillis(7000);
 
+/**
+ * A gap to the next sung line longer than this releases a finished line.
+ * Through a shorter gap, it stays highlighted.
+ */
+const MIN_RELEASE_GAP = Duration.fromMillis(4000);
+
+/**
+ * How long a finished line stays highlighted after its last word. Matches
+ * `defaultAdvanceAmount`, the lead `tryAdvanceStartTime` gives a line.
+ */
+export const LINE_RELEASE_HOLD: Duration = Duration.fromMillis(600);
+
 //#region 类型定义
 /**
  * 用于进度计算的最小歌词数据
@@ -12,6 +24,11 @@ const MIN_INTERLUDE_GAP = Duration.fromMillis(7000);
 export interface TimeBounds {
 	readonly startTime: MediaTime;
 	readonly endTime: MediaTime;
+	/**
+	 * The end of the main line's last word, when a background line keeps the
+	 * group playing past it. Defaults to `endTime`.
+	 */
+	readonly sungEndTime?: MediaTime;
 }
 
 /**
@@ -470,7 +487,52 @@ export class TimelineController {
 
 			// 只在歌词更替时更新，以便在播放完毕后保持聚焦在这一组歌词
 			this.snapshot.scrollToIndex = minHighlighted;
+		} else if (
+			expiredCount > 0 &&
+			!this.isMainLineSinging(this.playingGroupsSet, time) &&
+			this.isReleaseDue(this.highlightedGroupsSet, cursor, time)
+		) {
+			for (let i = 0; i < expiredCount; i++) {
+				const id = this.expiredHighlightedIds[i];
+				this.highlightedGroupsSet.delete(id);
+				this.removedHighlightedIds.push(id);
+			}
 		}
+	}
+
+	/**
+	 * Returns whether the `highlighted` groups release at `time`. They release once
+	 * `LINE_RELEASE_HOLD` has passed since their last sung word, when the next sung
+	 * line from `nextIndex` starts more than `MIN_RELEASE_GAP` later.
+	 */
+	private isReleaseDue(
+		highlighted: ReadonlySet<number>,
+		nextIndex: number,
+		time: MediaTime,
+	) {
+		let gapStart = MediaTime.ZERO;
+		for (const id of highlighted) {
+			gapStart = MediaTime.max(gapStart, this.sungEndOf(id));
+		}
+		if (MediaTime.since(time, gapStart) < LINE_RELEASE_HOLD) return false;
+		for (let i = nextIndex; i < this.lyricBounds.length; i++) {
+			const bound = this.lyricBounds[i];
+			if (bound.endTime <= bound.startTime) continue;
+			return MediaTime.since(bound.startTime, gapStart) > MIN_RELEASE_GAP;
+		}
+		return false;
+	}
+
+	private sungEndOf(id: number): MediaTime {
+		const bound = this.lyricBounds[id];
+		return bound.sungEndTime ?? bound.endTime;
+	}
+
+	private isMainLineSinging(playing: ReadonlySet<number>, time: MediaTime) {
+		for (const id of playing) {
+			if (this.sungEndOf(id) > time) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -548,6 +610,13 @@ export class TimelineController {
 		// 间奏与曲末清空高亮行，如果没有行在播放的话
 		if (dropLingeringWhenIdle && nextPlaying.size === 0) {
 			nextHighlighted.clear();
+		} else if (
+			!this.isMainLineSinging(nextPlaying, time) &&
+			this.isReleaseDue(nextHighlighted, firstGreater, time)
+		) {
+			for (const id of nextHighlighted) {
+				if (!nextPlaying.has(id)) nextHighlighted.delete(id);
+			}
 		}
 
 		this.playbackCursor = minPlaying === -1 ? firstGreater : minPlaying;
